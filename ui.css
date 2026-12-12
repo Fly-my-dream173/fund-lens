@@ -956,6 +956,14 @@ dialog footer {
 #chat-title .icon {
   color: var(--teal);
 }
+#chat-title {
+  white-space: nowrap;
+}
+#chat-model {
+  width: 180px;
+  margin-right: auto;
+  font-size: 13px;
+}
 #messages {
   min-height: 0;
   flex: 1;
@@ -991,6 +999,7 @@ dialog footer {
 .effort-setting {
   gap: 8px;
 }
+#chat-model,
 #reasoning-effort {
   background-color: #f3faf9;
   border-color: #cde9e2;
@@ -999,23 +1008,20 @@ dialog footer {
   padding: 7px 8px;
   cursor: pointer;
 }
+#chat-model:hover,
+#chat-model:focus,
 #reasoning-effort:hover,
 #reasoning-effort:focus {
   border-color: var(--teal);
 }
-#effort-hint {
+#effort-hint,
+.billing-hint {
   color: #946015;
   text-align: right;
 }
 .chat-settings input {
   width: 100%;
   margin-top: 10px;
-}
-.chat-settings input[type="checkbox"] {
-  width: auto;
-  margin: 0 5px 0 0;
-  accent-color: var(--teal);
-  vertical-align: middle;
 }
 .chat-settings p {
   margin-top: 8px;
@@ -1103,12 +1109,31 @@ dialog footer {
   justify-content: space-between;
   font-size: 12px;
 }
-@media (max-width: 360px) {
+@media (max-width: 399px) {
+  #chat .dialog-header {
+    padding: 14px;
+    gap: 7px;
+  }
+  #chat-title {
+    font-size: 17px;
+  }
+  #chat-model {
+    width: 166px;
+    font-size: 12px;
+  }
   .chat-settings {
     padding-inline: 14px;
   }
   .effort-setting {
     gap: 4px;
+  }
+  #use-flash {
+    font-size: 12px;
+  }
+}
+@media (max-width: 345px) {
+  #chat-title .icon {
+    display: none;
   }
 }
 @media (max-height: 660px) {

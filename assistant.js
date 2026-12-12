@@ -1,7 +1,17 @@
 "use strict";
 const chat = $("#chat");
 const workerURL = (window.FUND_WORKER_URL || "").trim().replace(/\/+$/, "");
-let online = Boolean(workerURL);
+const defaultModel = "gpt-6.2-sol";
+const flashModel = "glm-4.7-flash";
+const modelLabels = {
+  [defaultModel]: "GPT-6.2 Sol",
+  [flashModel]: "GLM-4.7-Flash",
+  "glm-5.4": "GLM-5.4",
+  local: "本地计算",
+};
+let chatModel = workerURL ? defaultModel : "local";
+const needsCode = () => chatModel !== "local" && chatModel !== flashModel;
+const conversations = new Map();
 const effortLabels = {
   low: "低 · Low",
   medium: "中 · Medium",
@@ -16,8 +26,10 @@ let pending = null;
 let previousStock = null;
 let lastDrop = null;
 
-function resetConversation() {
+function resetConversation(allModels = true) {
   pending?.abort();
+  if (allModels) conversations.clear();
+  else conversations.delete(chatModel);
   historyItems = [];
   previousStock = null;
   lastDrop = null;
@@ -27,10 +39,28 @@ function openAssistant(suggested = "") {
   renderAssistant();
   chat.showModal();
   $("#question").value = suggested;
-  if (online && !classroomCode) $("#class-code").focus();
+  if (needsCode() && !classroomCode) $("#class-code").focus();
   else $("#question").focus();
 }
+function switchModel(next) {
+  if (pending || !Object.hasOwn(modelLabels, next) || next === chatModel) return;
+  // Keep the draft, but never forward one provider's conversation to another.
+  const draft = $("#question").value;
+  conversations.set(chatModel, { historyItems, previousStock, lastDrop });
+  chatModel = next;
+  const saved = conversations.get(next);
+  historyItems = saved?.historyItems ?? [];
+  previousStock = saved?.previousStock ?? null;
+  lastDrop = saved?.lastDrop ?? null;
+  if (!needsCode()) classroomCode = "";
+  renderAssistant();
+  $("#question").value = draft;
+  $(needsCode() && !classroomCode ? "#class-code" : "#question").focus();
+}
 function renderAssistant() {
+  const online = chatModel !== "local";
+  const isGPT = chatModel === defaultModel;
+  const isFlash = chatModel === flashModel;
   const s = activeTab() === "stress" ? selectedStock() : portfolio.list[0];
   const suggestions = [
     "哪些股票被多只基金共同持有？",
@@ -38,23 +68,28 @@ function renderAssistant() {
     "未披露的部分是什么？",
   ];
   chat.innerHTML = `<div class="dialog-header"><h2 id="chat-title">${icon("spark", 21)}组合助手</h2>
-    <span class="chat-badge">${online ? "GPT-6.2 Sol" : "本地计算"}</span>${closeButton}</div>
+    ${workerURL ? `<select id="chat-model" aria-label="选择模型">
+      ${Object.entries(modelLabels).map(([value,label]) =>
+        `<option value="${value}" ${value === chatModel ? "selected" : ""}>${label}${value === flashModel ? " · 免费" : ""}</option>`
+      ).join("")}
+    </select>` : '<span class="chat-badge">本地计算</span>'}${closeButton}</div>
     ${
-      workerURL
+      online
         ? `<div class="chat-settings">
           <div class="chat-options">
-            <label><input id="online" type="checkbox" ${online ? "checked" : ""}>启用 GPT 问答</label>
-            ${online ? `<label class="effort-setting">思考强度
+            ${isFlash ? '<span class="chat-badge">免费 · 无需课堂口令</span>'
+              : '<button type="button" class="link" id="use-flash">免口令试用 Flash →</button>'}
+            ${isGPT ? `<label class="effort-setting">思考强度
               <select id="reasoning-effort" aria-describedby="effort-hint">
                 ${Object.entries(effortLabels).map(([value, label]) =>
                   `<option value="${value}" ${value === reasoningEffort ? "selected" : ""}>${label}</option>`
                 ).join("")}
               </select>
-            </label>` : ""}
+            </label>` : isFlash ? '<span>全站每日 50 次</span>' : '<span class="billing-hint">资源包不足时可能扣费</span>'}
           </div>
-          ${online ? `<p id="effort-hint" role="status" hidden>较高强度可能耗时更长，消耗更多额度。</p>
-            <input id="class-code" type="password" placeholder="输入课堂口令" aria-label="课堂口令" maxlength="128" autocomplete="off">
-            <p>提问时发送组合摘要、问题与近期对话。请使用示例数据。</p>` : ""}
+          ${isGPT ? '<p id="effort-hint" role="status" hidden>较高强度可能耗时更长，消耗更多额度。</p>' : ""}
+          ${needsCode() ? '<input id="class-code" type="password" placeholder="输入课堂口令" aria-label="课堂口令" maxlength="128" autocomplete="off">' : ""}
+          <p>提问时向${isGPT ? " OpenAI " : "智谱"}发送组合摘要、问题与近期对话。请使用示例数据。</p>
         </div>`
         : ""
     }
@@ -62,8 +97,10 @@ function renderAssistant() {
     <div class="chat-actions">${suggestions.map((q) => `<button data-question="${q}">${q}</button>`).join("")}</div>
     <form class="ask-form"><textarea id="question" aria-label="输入问题" placeholder="输入股票名称、跌幅或持仓问题…" rows="2" required maxlength="500"></textarea>
       <button class="btn primary" type="submit" aria-label="发送问题">${icon("send", 18)}</button></form>
-    <div class="ask-controls"><span>${online ? "根据季报披露数据回答" : workerURL ? "本地按规则计算，不调用模型" : "未连接 GPT，使用本地规则计算"}</span><button class="link" id="clear-chat">清空对话</button></div>`;
-  if ($("#class-code")) {
+    <div class="ask-controls"><span>${online ? "根据季报披露数据回答" : "本地按规则计算，不调用模型"}</span><button class="link" id="clear-chat">清空对话</button></div>`;
+  if ($("#chat-model")) $("#chat-model").onchange = (e) => switchModel(e.target.value);
+  if ($("#use-flash")) $("#use-flash").onclick = () => switchModel(flashModel);
+  if ($("#reasoning-effort")) {
     const effort = $("#reasoning-effort");
     const updateEffort = () => {
       reasoningEffort = effort.value;
@@ -71,17 +108,13 @@ function renderAssistant() {
     };
     effort.onchange = updateEffort;
     updateEffort();
+  }
+  if ($("#class-code")) {
     $("#class-code").value = classroomCode;
     $("#class-code").oninput = (e) => {
       classroomCode = e.target.value;
     };
   }
-  if ($("#online"))
-    $("#online").onchange = (e) => {
-      online = e.target.checked;
-      if (!online) classroomCode = "";
-      resetConversation();
-    };
   addBubble(
     "assistant",
     `我可以分析这 ${portfolio.funds.length} 只基金已披露的持仓。试试输入股票名和跌幅，查看各只基金贡献的损失。`,
@@ -100,7 +133,7 @@ function renderAssistant() {
       submitQuestion();
     }
   };
-  $("#clear-chat").onclick = resetConversation;
+  $("#clear-chat").onclick = () => resetConversation(false);
   for (const b of $$("[data-question]"))
     b.onclick = () => {
       $("#question").value = b.dataset.question;
@@ -236,9 +269,11 @@ async function submitQuestion() {
   const field = $("#question");
   const question = field.value.trim();
   if (!question || pending) return;
-  if (online && !/^[!-~]{12,128}$/.test(classroomCode)) {
+  const online = chatModel !== "local";
+  const isGPT = chatModel === defaultModel;
+  if (needsCode() && !/^[!-~]{12,128}$/.test(classroomCode)) {
     $("#class-code").focus();
-    addBubble("assistant", "请先填写课堂口令，也可以关闭 GPT 问答，使用本地计算。");
+    addBubble("assistant", "请填写课堂口令，或选择免口令的 GLM-4.7-Flash 或本地计算。");
     return;
   }
   const scenario = questionScenario(question);
@@ -246,10 +281,10 @@ async function submitQuestion() {
   field.value = "";
   const controller = new AbortController();
   pending = controller;
-  const send = $(".ask-form button");
-  send.disabled = true;
+  const controls = $$(".ask-form button, #chat-model, #reasoning-effort, #use-flash, [data-question]");
+  for (const control of controls) control.disabled = true;
   const waiting = addBubble("assistant", online
-    ? `正在核对组合数据…（${effortLabels[reasoningEffort]}）`
+    ? `${modelLabels[chatModel]} 正在核对组合数据…${isGPT ? "（" + effortLabels[reasoningEffort] + "）" : ""}`
     : "正在核对组合数据…");
   const timeout = setTimeout(() => controller.abort("timeout"), 55000);
   try {
@@ -258,10 +293,14 @@ async function submitQuestion() {
       const response = await fetch(workerURL + "/api/ask", {
         method: "POST",
         signal: controller.signal,
-        headers: { "Content-Type": "application/json", "X-Demo-Code": classroomCode },
+        headers: {
+          "Content-Type": "application/json",
+          ...(needsCode() ? { "X-Demo-Code": classroomCode } : {}),
+        },
         body: JSON.stringify({
           question,
-          reasoningEffort,
+          model: chatModel,
+          ...(isGPT ? { reasoningEffort } : {}),
           context: modelContext(scenario),
           history: historyItems
             .slice(-4)
@@ -269,6 +308,7 @@ async function submitQuestion() {
         }),
       });
       const result = await response.json();
+      if (controller.signal.aborted) throw controller.signal.reason;
       if (!response.ok || (!result.answer && !result.tool)) {
         field.value = question;
         addBubble("assistant", result.error || "未取得回答，暂时可切换为本地计算。");
@@ -298,13 +338,13 @@ async function submitQuestion() {
   } catch {
     if (!controller.signal.aborted || controller.signal.reason === "timeout") {
       field.value = question;
-      addBubble("assistant", "连接超时或接口不可用。可取消勾选「启用 GPT 问答」，用本地计算继续分析。");
+      addBubble("assistant", "连接超时或接口不可用。可在顶部选择「本地计算」继续分析。");
     }
   } finally {
     clearTimeout(timeout);
     waiting.remove();
     if (controller === pending) pending = null;
-    send.disabled = false;
+    for (const control of controls) control.disabled = false;
   }
 }
 chat.addEventListener("close", () => {
