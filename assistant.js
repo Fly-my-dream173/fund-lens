@@ -2,6 +2,14 @@
 const chat = $("#chat");
 const workerURL = (window.FUND_WORKER_URL || "").trim().replace(/\/+$/, "");
 let online = Boolean(workerURL);
+const effortLabels = {
+  low: "低 · Low",
+  medium: "中 · Medium",
+  high: "高 · High",
+  xhigh: "超高 · XHigh",
+  max: "最高 · Max",
+};
+let reasoningEffort = "medium";
 let classroomCode = "";
 let historyItems = [];
 let pending = null;
@@ -30,16 +38,24 @@ function renderAssistant() {
     "未披露的部分是什么？",
   ];
   chat.innerHTML = `<div class="dialog-header"><h2 id="chat-title">${icon("spark", 21)}组合助手</h2>
-    <span class="chat-badge">${online ? "GPT 问答" : "本地计算"}</span>${closeButton}</div>
+    <span class="chat-badge">${online ? "GPT-6.2 Sol" : "本地计算"}</span>${closeButton}</div>
     ${
       workerURL
-        ? `<div class="chat-settings"><label><input id="online" type="checkbox" ${online ? "checked" : ""}> 启用 GPT 问答</label>
-      ${
-        online
-          ? `<input id="class-code" type="password" placeholder="输入课堂口令" aria-label="课堂口令" maxlength="128" autocomplete="off">
-        <p>提问时发送组合摘要、问题与近期对话。请使用示例数据。</p>`
-          : ""
-      }</div>`
+        ? `<div class="chat-settings">
+          <div class="chat-options">
+            <label><input id="online" type="checkbox" ${online ? "checked" : ""}>启用 GPT 问答</label>
+            ${online ? `<label class="effort-setting">思考强度
+              <select id="reasoning-effort" aria-describedby="effort-hint">
+                ${Object.entries(effortLabels).map(([value, label]) =>
+                  `<option value="${value}" ${value === reasoningEffort ? "selected" : ""}>${label}</option>`
+                ).join("")}
+              </select>
+            </label>` : ""}
+          </div>
+          ${online ? `<p id="effort-hint" role="status" hidden>较高强度可能耗时更长，消耗更多额度。</p>
+            <input id="class-code" type="password" placeholder="输入课堂口令" aria-label="课堂口令" maxlength="128" autocomplete="off">
+            <p>提问时发送组合摘要、问题与近期对话。请使用示例数据。</p>` : ""}
+        </div>`
         : ""
     }
     <div id="messages" role="log" aria-label="问答记录"></div>
@@ -48,6 +64,13 @@ function renderAssistant() {
       <button class="btn primary" type="submit" aria-label="发送问题">${icon("send", 18)}</button></form>
     <div class="ask-controls"><span>${online ? "根据季报披露数据回答" : workerURL ? "本地按规则计算，不调用模型" : "未连接 GPT，使用本地规则计算"}</span><button class="link" id="clear-chat">清空对话</button></div>`;
   if ($("#class-code")) {
+    const effort = $("#reasoning-effort");
+    const updateEffort = () => {
+      reasoningEffort = effort.value;
+      $("#effort-hint").hidden = !["high", "xhigh", "max"].includes(reasoningEffort);
+    };
+    effort.onchange = updateEffort;
+    updateEffort();
     $("#class-code").value = classroomCode;
     $("#class-code").oninput = (e) => {
       classroomCode = e.target.value;
@@ -225,7 +248,9 @@ async function submitQuestion() {
   pending = controller;
   const send = $(".ask-form button");
   send.disabled = true;
-  const waiting = addBubble("assistant", "正在核对组合数据…");
+  const waiting = addBubble("assistant", online
+    ? `正在核对组合数据…（${effortLabels[reasoningEffort]}）`
+    : "正在核对组合数据…");
   const timeout = setTimeout(() => controller.abort("timeout"), 55000);
   try {
     let answer, action;
@@ -236,6 +261,7 @@ async function submitQuestion() {
         headers: { "Content-Type": "application/json", "X-Demo-Code": classroomCode },
         body: JSON.stringify({
           question,
+          reasoningEffort,
           context: modelContext(scenario),
           history: historyItems
             .slice(-4)
