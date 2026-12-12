@@ -1,3 +1,4 @@
-// 只填写你部署的 Worker HTTPS 地址，例如 https://fund-lens.example.workers.dev
-// 留空使用本地计算问答。API 密钥和课堂口令只在 Worker 中配置。
-window.FUND_WORKER_URL = "";
+// 只在正式站点开启课堂问答。本地文件及其他站点保留离线计算功能。
+window.FUND_WORKER_URL = window.location.origin === "https://fly-my-dream173.github.io"
+  ? "https://fund-lens-api.pages.dev"
+  : "";
