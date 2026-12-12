@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>基金透镜 · 持仓分析</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23098872'/%3E%3Cpath d='M6 12 16 6l10 6-10 6zM6 17l10 6 10-6' fill='none' stroke='white' stroke-width='2.5' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./ui.css">
+  <link rel="stylesheet" href="./ui.css?v=20261213r3">
 </head>
 <body>
   <header class="site-header">
@@ -22,6 +22,8 @@
       </a>
       <nav aria-label="主导航">
         <a href="#overview" data-nav="overview">持仓分析</a>
+        <a href="#library" data-nav="library">基金库</a>
+        <a href="#compare" data-nav="compare">跨期对比</a>
         <a href="#stress" data-nav="stress">压力测试</a>
         <a href="#sources" data-nav="sources">数据来源</a>
       </nav>
@@ -33,7 +35,7 @@
   </header>
   <main class="wrap" id="main"></main>
   <footer class="wrap footer">
-    <span>基于季报前十大股票持仓测算，未披露部分无法确定。仅用于课程演示。</span>
+    <span>定期报告反映历史时点，持仓可能已变化。仅用于课程演示。</span>
     <a href="#sources">查看数据来源<span data-icon="arrow"></span></a>
   </footer>
   <dialog id="modal" aria-labelledby="dialog-title"></dialog>
@@ -41,11 +43,16 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="chart-tip" role="tooltip" hidden></div>
   <section id="printout"></section>
-  <script src="./data.js"></script>
-  <script src="./config.js"></script>
-  <script src="./csv.js"></script>
-  <script src="./analytics.js"></script>
-  <script src="./app.js"></script>
-  <script src="./assistant.js"></script>
+  <script src="./data.js?v=20261213r3"></script>
+  <script src="./config.js?v=20261213r3"></script>
+  <script src="./csv.js?v=20261213r3"></script>
+  <script src="./analytics.js?v=20261213r3"></script>
+  <script src="./archive.js?v=20261213r3"></script>
+  <script src="./app.js?v=20261213r3"></script>
+  <script src="./assistant.js?v=20261213r3"></script>
 </body>
 </html>
+
+
+
+

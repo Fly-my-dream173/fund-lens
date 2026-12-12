@@ -44,14 +44,17 @@ let portfolio = analyze(entries);
 let shockCode = portfolio.list[0].code;
 let drop = 20;
 let chartKind = portfolio.overlap.length ? "shared" : "top";
-let tableKind = "all";
+let tableKind = "all",
+  tablePage = 1;
 let query = "";
 let sortBy = "share";
 let sortDirection = -1;
 let toastTimer;
 let draft;
 const activeTab = () =>
-  ["stress", "sources"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  ["stress", "sources", "library", "compare"].includes(location.hash.slice(1))
+    ? location.hash.slice(1)
+    : "overview";
 const selectedStock = () => portfolio.list.find((s) => s.code === shockCode) || portfolio.list[0];
 
 function notify(message) {
@@ -63,7 +66,9 @@ function notify(message) {
 function savePortfolio(next) {
   entries = next;
   portfolio = analyze(entries);
-  shockCode = selectedStock().code;
+  const keptScenario = alignShocks();
+  tablePage = cmpPage = libPage = 1;
+  comparisonCode = "";
   chartKind = portfolio.overlap.length ? "shared" : "top";
   if (chartKind === "top") tableKind = "all";
   let saved = true;
@@ -78,7 +83,13 @@ function savePortfolio(next) {
   modal.close();
   window.resetConversation?.();
   renderPage();
-  notify(saved ? "组合已更新，保存在此浏览器" : "组合已更新，当前浏览器无法持久保存");
+  notify(
+    !keptScenario
+      ? "组合已更新，原情景有股票未列出，已重置压力测试"
+      : saved
+        ? "组合已更新，保存在此浏览器"
+        : "组合已更新，当前浏览器无法持久保存",
+  );
 }
 
 function portfolioCard() {
@@ -105,13 +116,13 @@ function portfolioCard() {
 function flowPanel() {
   return `<section class="panel flow-panel">
     <div class="card-top">
-      <h2>持仓穿透图${info("连线宽度代表对应的持仓金额。共同重仓指至少两只基金都披露的股票，图中最多展示组合占比前十名。")}</h2>
+      <h2>持仓穿透图${info("连线宽度代表对应的持仓金额。共同持有指至少两只基金都披露的股票，图中最多展示组合占比前十名。")}</h2>
       <div class="tabs" aria-label="穿透图范围">
-        <button data-flow="shared" aria-pressed="${chartKind === "shared"}">共同重仓</button>
+        <button data-flow="shared" aria-pressed="${chartKind === "shared"}">共同持有</button>
         <button data-flow="top" aria-pressed="${chartKind === "top"}">前十大股票</button>
       </div>
     </div>
-    <div class="flow-body"></div>
+    <div class="flow-window"><div class="flow-body"></div></div>
   </section>`;
 }
 
@@ -120,10 +131,11 @@ function drawFlows() {
   if (!canvas) return;
   const shown = (chartKind === "top" ? portfolio.list : portfolio.overlap).slice(0, 10);
   if (!shown.length) {
-    canvas.innerHTML = `<div class="empty">当前组合没有两只以上基金共同披露的重仓股。<button class="link" data-flow="top">查看前十大股票</button></div>`;
+    canvas.innerHTML = `<div class="empty">当前组合没有两只以上基金共同披露的股票。<button class="link" data-flow="top">查看前十大股票</button></div>`;
     return;
   }
   const funds = portfolio.funds.filter((f) => shown.some((s) => s.parts.some((p) => p.fund === f)));
+  canvas.style.minHeight = Math.max(300, 46 * funds.length + 24) + "px";
   const w = canvas.clientWidth,
     h = canvas.clientHeight;
   if (!w || !h) return;
@@ -192,14 +204,16 @@ function drawFlows() {
     const ty = target.center;
     labels += `<g class="flow-target" data-stock="${s.code}" role="button" tabindex="0" aria-label="查看${s.name}，组合占比${pct(s.share)}">
       <rect x="${right}" y="${ty - 10}" width="${w - right}" height="20" fill="transparent"/>
-      <text x="${right + barWidth + (mobile ? 5 : 11)}" y="${ty}" font-size="${size}">${s.name}</text>
+      <text x="${right + barWidth + (mobile ? 5 : 11)}" y="${ty}" font-size="${size}">${s.name.length > Math.floor((w - right - (mobile ? 57 : 78)) / size) ? s.name.slice(0, Math.max(3, Math.floor((w - right - (mobile ? 57 : 78)) / size) - 1)) + "…" : s.name}</text>
       <text class="flow-num" x="${w - 2}" y="${ty}" text-anchor="end" font-size="${size}">${pct(s.share)}</text>
     </g>`;
   }
   funds.forEach((f, i) => {
     const box = source[i];
-    const name = mobile ? f.shortName.replace("ETF", "") : f.shortName;
-    labels += `<g class="flow-source" data-from="${f.code}">
+    const raw = mobile ? f.shortName.replace("ETF", "") : f.shortName;
+    const maxLen = Math.floor((left - (mobile ? 8 : 15)) / size);
+    const name = raw.length > maxLen ? raw.slice(0, maxLen - 1) + "…" : raw;
+    labels += `<g class="flow-source" role="button" tabindex="0" aria-label="查看${f.name}明细" data-report="${f.code}" data-from="${f.code}">
       ${bar(left, box.y, box.height, f.color)}
       <text x="${left - (mobile ? 7 : 14)}" y="${box.center - 9}" text-anchor="end" font-size="${size}">${name}</text>
       <text class="flow-code" x="${left - (mobile ? 7 : 14)}" y="${box.center + 11}" text-anchor="end" font-size="${size - 1}">${f.code}</text>
@@ -212,91 +226,210 @@ const chartObserver = new ResizeObserver(drawFlows);
 function tablePanel() {
   return `<section class="panel table-panel">
     <div class="card-top">
-      <h2>股票敞口${info("单只股票的已知敞口等于各基金持有金额乘以其披露的该股权重，再相加。组合占比以组合总金额为分母。")}</h2>
+      <div class="card-top stock-caption"><h2>股票敞口${info("单只股票的已知敞口等于各基金持有金额乘以其披露的该股权重，再相加。组合占比以组合总金额为分母。")}</h2>${button("positions", "全部 CSV", "download", "ghost")}</div>
       <div class="table-tools">
-        <label class="search">${icon("search", 17)}<input id="stock-search" type="search" aria-label="搜索股票" placeholder="搜索股票名称或代码" value="${escapeHTML(query)}"></label>
-        <div class="tabs"><button data-table="all" aria-pressed="${tableKind === "all"}">全部 ${portfolio.list.length}</button><button data-table="shared" aria-pressed="${tableKind === "shared"}">共同重仓 ${portfolio.overlap.length}</button></div>
+        <label class="search">${icon("search", 17)}<input id="stock-search" type="search" aria-label="搜索股票" placeholder="股票名称或代码" value="${escapeHTML(query)}"></label>
+        <div class="tabs"><button data-table="all" aria-pressed="${tableKind === "all"}">全部 ${portfolio.list.length}</button><button data-table="shared" aria-pressed="${tableKind === "shared"}">共同持有 ${portfolio.overlap.length}</button></div>
       </div>
     </div>
     <div id="stock-table"></div>
   </section>`;
 }
 function tableRows() {
-  const rows = (tableKind === "all" ? portfolio.list : portfolio.overlap).filter(
-    (s) => s.name.includes(query.trim()) || s.code.includes(query.trim()),
+  const rows = (tableKind === "all" ? portfolio.list : portfolio.overlap).filter((s) =>
+    includesStock(s, query),
   );
   const key = (s) => (sortBy === "count" ? s.parts.length : s.share);
   rows.sort((a, b) => sortDirection * (key(a) - key(b)) || b.share - a.share);
   const sortBtn = (label, field) =>
     `<button data-sort="${field}" class="sort ${field === sortBy ? "active" : ""} ${sortDirection === 1 ? "asc" : ""}">${label}${icon("sort", 14)}</button>`;
+  if ((tablePage - 1) * pageSize >= rows.length) tablePage = 1;
   $("#stock-table").innerHTML = `<div class="table-scroll"><table>
     <thead><tr><th>股票名称</th><th>${sortBtn("持有基金", "count")}</th>
       <th>${sortBtn("组合占比", "share")}</th><th class="numeric">持仓金额（元）</th><th class="numeric">操作</th></tr></thead>
-    <tbody>${rows
+    <tbody>${pageSlice(rows, tablePage)
       .map(
         (s) => `<tr data-stock="${s.code}">
       <td><button class="stock-name" data-stock="${s.code}"><strong>${s.name}</strong><small>${s.code}</small></button></td>
-      <td><div class="tags">${s.parts.map((p) => `<span class="fund-tag" style="--fund:${p.fund.color}">${p.fund.shortName}</span>`).join("")}</div></td>
+      <td><div class="tags">${s.parts
+        .slice(0, 3)
+        .map((p) => `<span class="fund-tag" style="--fund:${p.fund.color}">${p.fund.shortName}</span>`)
+        .join("")}${s.parts.length > 3 ? `<small>共 ${s.parts.length} 只</small>` : ""}</div></td>
       <td><div class="share-cell"><span>${pct(s.share)}</span><div class="track"><i style="width:${(100 * s.share) / portfolio.list[0].share}%"></i></div></div></td>
-      <td class="numeric">${money(s.value)}</td>
-      <td class="numeric"><button class="link" data-test="${s.code}">${icon("test", 16)}压力测试</button></td>
+      <td class="numeric">${s.value > 0 && s.value < 0.005 ? "&lt;0.01" : money(s.value)}</td>
+      <td class="numeric"><button class="link" aria-label="压力测试 ${s.name}" data-test="${s.code}">${icon("test", 16)}压力测试</button></td>
     </tr>`,
       )
       .join("")}</tbody>
-    </table></div>${rows.length === 0 ? `<div class="empty">未找到匹配的股票<button data-action="clear" class="link">显示全部</button></div>` : ""}`;
+    </table></div>${rows.length === 0 ? `<div class="empty">${window.FUND_DATA.full ? "本期未找到匹配股票" : "季报仅列前十，可切换中报查找"}<button data-action="clear" class="link">显示全部</button><button class="link" data-reverse="${escapeHTML(query || " ")}">全库反查</button></div>` : pager("stocks", tablePage, rows.length)}`;
 }
 function overviewPage() {
-  return `<div class="page-title"><h1>组合概览</h1><span class="date">${icon("time", 16)}${window.FUND_DATA.period} · 截至 ${window.FUND_DATA.asOf}</span>
-    <button class="plain reset" data-action="reset">${icon("reset", 16)}恢复示例</button></div>
+  return (
+    pageTitle("组合概览", button("reset", "恢复示例", "reset", "plain reset")) +
+    `
     <div class="overview-grid">${portfolioCard()}${flowPanel()}</div>
     <div class="summary-line">
-      <span>已披露持仓覆盖 <b>${pct(portfolio.coverage)}</b>${info("每只基金仅计入季报披露的前十大股票。其余资产未纳入本次股票敞口测算。")}</span>
-      <span>共同重仓 <b>${portfolio.overlap.length} 只</b></span>
+      <span>股票明细覆盖 <b>${pct(portfolio.coverage)}</b>${info(scopeNote())}</span>
+      <span>共同持有 <b>${portfolio.overlap.length} 只</b></span>
       <span>最大单股敞口 <b>${portfolio.list[0].name} · ${pct(portfolio.list[0].share)}</b></span>
       <button class="link" data-test="${portfolio.list[0].code}">模拟下跌${icon("arrow", 17)}</button>
-    </div>${tablePanel()}`;
+    </div>${sectorPanel()}${tablePanel()}`
+  );
 }
 
+let extraShocks = [];
+function currentShocks() {
+  return [
+    { stock: selectedStock(), drop },
+    ...extraShocks.map((e) => ({ stock: portfolio.list.find((s) => s.code === e.code), drop: e.drop })),
+  ];
+}
+function alignShocks() {
+  const prev = [{ code: shockCode, drop }, ...extraShocks];
+  const next = prev.filter((e) => portfolio.list.some((s) => s.code === e.code));
+  if (next.length !== prev.length) {
+    shockCode = portfolio.list[0].code;
+    drop = 20;
+    extraShocks = [];
+    return false;
+  }
+  return true;
+}
+function setScenario(next) {
+  shockCode = next[0].code;
+  drop = next[0].drop;
+  extraShocks = next.slice(1).map((e) => ({ code: e.code, drop: e.drop }));
+}
+function openStress(next) {
+  if (
+    !Array.isArray(next) ||
+    !next.length ||
+    new Set(next.map((e) => e.code)).size !== next.length ||
+    next.some(
+      (e) =>
+        !portfolio.list.some((s) => s.code === e.code) ||
+        !Number.isFinite(e.drop) ||
+        e.drop < 0 ||
+        e.drop > 100,
+    )
+  )
+    return;
+  $("#chat").close();
+  modal.close();
+  setScenario(next);
+  if (activeTab() === "stress") {
+    renderPage();
+    window.scrollTo(0, 0);
+  } else location.hash = "stress";
+}
+function stressDetails() {
+  return currentShocks()
+    .map(
+      ({ stock, drop: rate }) =>
+        `<div class="shock-heading"><strong>${stock.name} · ${stock.code} 下跌 ${rate}%</strong><b>${asYuan((stock.value * rate) / 100)}</b></div><div class="table-scroll">${detailTable(stock, true, rate)}</div>`,
+    )
+    .join("");
+}
 function stressResult() {
-  const stock = selectedStock();
-  const shock = simulate(portfolio, stock, drop);
+  const picks = currentShocks();
+  const shock = simulateBasket(portfolio, picks);
   return `<div class="stress-top">
     <div><span>组合估算损失</span><h2>${shock.loss > 0 ? "−" : ""}${asYuan(shock.loss)}</h2></div>
     <div><span>组合估算跌幅</span><strong>${pct(shock.rate)}</strong></div>
     <div><span>冲击后组合金额</span><strong>${asYuan(shock.remaining)}</strong></div>
-  </div>
-  <div class="breakdown">
-    <h2>各基金损失贡献</h2>
+  </div><div class="breakdown"><h2>各基金损失贡献</h2>
     ${shock.parts
       .map(
-        (p) => `<div class="part-row">
-      <strong>${dot(p.fund)}${p.fund.shortName}</strong>
-      <div class="track"><i style="width:${drop ? (100 * p.value) / shock.parts[0].value : 0}%;background:${p.fund.color}"></i></div>
+        (p) => `<div class="part-row"><strong>${dot(p.fund)}${p.fund.shortName}</strong>
+      <div class="track"><i style="width:${shock.loss ? (100 * p.loss) / shock.parts[0].loss : 0}%;background:${p.fund.color}"></i></div>
       <b>${asYuan(p.loss)}</b></div>`,
       )
       .join("")}
-    <p class="muted">${stock.name}的已知敞口 ${asYuan(stock.value)} × 跌幅 ${drop}% ≈ ${asYuan(shock.loss)}</p>
-  </div>`;
+      <p class="muted">${picks.map(({ stock, drop: d }) => `${stock.name}　${asYuan(stock.value)} × ${d}% ≈ ${asYuan((stock.value * d) / 100)}`).join("<br>")}</p></div>`;
 }
 function stressPage() {
-  return `<div class="page-title"><h1>单股压力测试</h1>${button("edit", "编辑组合", "edit", "light right")}</div>
-    <div class="overview-grid stress-grid">
-      <section class="panel scenario"><h2>设定冲击情景</h2>
-        <label for="shock-stock">选择股票</label>
-        <select id="shock-stock">${portfolio.list.map((s) => `<option value="${s.code}" ${s.code === shockCode ? "selected" : ""}>${s.name}　${s.code}</option>`).join("")}</select>
-        <label for="drop">模拟跌幅<output id="drop-value">${drop}%</output></label>
-        <input type="range" id="drop" min="0" max="100" step="1" value="${drop}">
-        <div class="price-picks">${[5, 10, 20, 30, 50].map((n) => `<button data-drop="${n}" aria-pressed="${n === drop}">${n}%</button>`).join("")}</div>
-        <p class="muted">假设其余资产价格不变，按已披露的权重进行一次性冲击测算。</p>
-      </section>
-      <section class="panel result" id="stress-result" aria-live="polite">${stressResult()}</section>
-    </div>
-    <section class="panel stress-detail">
-      <div class="card-top"><h2>${selectedStock().name} · 计算明细</h2>${button("explain", "解读结果", "spark", "ghost")}</div>
-      <div class="table-scroll">${detailTable(selectedStock(), true)}</div>
-    </section>`;
+  const count = extraShocks.length + 1;
+  return (
+    pageTitle("压力测试", button("edit", "编辑组合", "edit", "light right")) +
+    `<div class="overview-grid stress-grid"><section class="panel scenario"><div class="card-top"><h2>设定冲击情景</h2>
+    ${portfolio.list.length >= 3 ? button("top-shocks", "前三股同跌", "test", "ghost") : ""}</div>
+    ${currentShocks()
+      .map(
+        ({ stock, drop: d }, i) => `<div class="shock-block">
+      <div class="shock-choice"><button class="pick-stock" data-choose-shock="${i}" aria-label="更换股票 ${stock.name}"><b>${stock.name}</b><small>${stock.code}</small>${icon("down", 16)}</button>${count > 1 ? `<button class="iconbtn" data-remove-shock="${i}" aria-label="删除${stock.name}">${icon("trash", 16)}</button>` : ""}</div>
+      <label for="drop-${i}">模拟跌幅<output id="rate-${i}">${d}%</output></label>
+      <input type="range" class="drop-slider" id="drop-${i}" data-shock-rate="${i}" aria-label="${stock.name}模拟跌幅" min="0" max="100" step="0.1" value="${d}" style="--amount:${d}%">
+      ${i === 0 ? `<div class="price-picks">${[5, 10, 20, 30, 50].map((n) => `<button data-drop="${n}" aria-pressed="${n === drop}">${n}%</button>`).join("")}</div>` : ""}
+      </div>`,
+      )
+      .join("")}
+    ${count < portfolio.list.length ? button("add-shock", "添加股票", "plus", "light") : ""}
+    ${count > 1 ? button("same-drop", "全部设为首只股票跌幅", "", "ghost") : ""}
+    <p class="muted">${scopeNote()} 假设其他价格不变，各股损失按原始敞口分别计算后相加。</p>
+    </section><section class="panel result" id="stress-result" aria-live="polite">${stressResult()}</section></div>
+    <section class="panel stress-detail"><div class="card-top"><h2>计算明细 · ${count} 只股票</h2>${button("explain", "解读结果", "spark", "ghost")}</div>
+    <div id="shock-details">${stressDetails()}</div></section>`
+  );
 }
-function detailTable(stock, includeShock = false) {
+function updateShock(value, i = 0) {
+  const rate = Number(value);
+  if (i === 0) drop = rate;
+  else extraShocks[i - 1].drop = rate;
+  const slider = $("#drop-" + i);
+  slider.value = rate;
+  slider.style.setProperty("--amount", rate + "%");
+  $("#rate-" + i).textContent = rate + "%";
+  for (const b of $$("[data-drop]")) b.setAttribute("aria-pressed", +b.dataset.drop === drop);
+  $("#stress-result").innerHTML = stressResult();
+  $("#shock-details").innerHTML = stressDetails();
+}
+function chooseShock(index) {
+  const used = new Set(currentShocks().map((t) => t.stock.code));
+  const picks = [{ code: shockCode, drop }, ...extraShocks];
+  showModal(
+    index === picks.length ? "添加股票" : "更换股票",
+    `<p class="intro">从当前组合的 ${portfolio.list.length} 只已披露股票中选择，已选股票不会重复计入。</p>
+    <label class="search wide">${icon("search", 16)}<input id="pick-q" type="search" placeholder="搜索股票名称或代码" aria-label="搜索可测试股票"></label><div id="stock-picker"></div>`,
+  );
+  function draw(page = 1) {
+    const list = portfolio.list.filter(
+      (s) => (!used.has(s.code) || s.code === picks[index]?.code) && includesStock(s, $("#pick-q").value),
+    );
+    $("#stock-picker").innerHTML =
+      `<div class="subtable">${
+        pageSlice(list, page)
+          .map(
+            (s) =>
+              `<button data-pick-stock="${s.code}" class="option-row">${s.name}<small>${s.code}</small><span>${pct(s.share)}</span></button>`,
+          )
+          .join("") || '<p class="empty">未找到其他匹配的股票</p>'
+      }</div>` + pager("report", page, list.length);
+    for (const b of $$("#stock-picker [data-page]")) b.onclick = () => draw(+b.dataset.n);
+    for (const b of $$("#stock-picker [data-pick-stock]"))
+      b.onclick = () => {
+        picks[index] = { code: b.dataset.pickStock, drop: picks[index]?.drop ?? drop };
+        setScenario(picks);
+        modal.close();
+        renderPage();
+      };
+  }
+  draw();
+  $("#pick-q").oninput = () => draw();
+  $("#pick-q").focus();
+}
+document.addEventListener("click", (e) => {
+  const hit = e.target.closest("[data-choose-shock],[data-remove-shock]");
+  if (!hit) return;
+  if (hit.dataset.chooseShock !== undefined) chooseShock(+hit.dataset.chooseShock);
+  else {
+    const next = [{ code: shockCode, drop }, ...extraShocks];
+    next.splice(+hit.dataset.removeShock, 1);
+    setScenario(next);
+    renderPage();
+  }
+});
+
+function detailTable(stock, includeShock = false, rate = drop) {
   return `<table><thead><tr><th>持有基金</th><th class="numeric">基金金额</th><th class="numeric">股占净值比</th><th class="numeric">已知敞口</th>${includeShock ? '<th class="numeric">估算损失</th>' : ""}</tr></thead><tbody>
     ${stock.parts
       .map(
@@ -304,27 +437,11 @@ function detailTable(stock, includeShock = false) {
           p,
         ) => `<tr><td>${dot(p.fund)}${p.fund.shortName}</td><td class="numeric">${asYuan(p.fund.amount)}</td>
       <td class="numeric"><a class="link" target="_blank" rel="noopener" href="${p.fund.source}">${pct(p.weight)}${icon("source", 13)}</a></td>
-      <td class="numeric">${asYuan(p.value)}</td>${includeShock ? `<td class="numeric">${asYuan((p.value * drop) / 100)}</td>` : ""}</tr>`,
+      <td class="numeric">${asYuan(p.value)}</td>${includeShock ? `<td class="numeric">${asYuan((p.value * rate) / 100)}</td>` : ""}</tr>`,
       )
       .join("")}</tbody></table>`;
 }
-function sourcesPage() {
-  return `<div class="page-title"><h1>数据来源</h1><span class="date">${icon("time", 16)}持仓截至 ${window.FUND_DATA.asOf}</span></div>
-    <div class="panel notes">
-      <h2>怎么算出组合里的股票占比？</h2>
-      <p>将每笔基金金额乘以报告中该股票占基金净值的比例，合计后除以组合总金额。每只基金仅收录季报前十大股票，按股票代码合并。两只及以上基金同时披露的股票记作共同重仓。</p>
-      <p>当前组合的已披露股票覆盖率为 <b>${pct(portfolio.coverage)}</b>。未出现在前十名的股票仍可能被持有。压力测试只计入可查到的敞口，假设其余资产价格不变。百分比与金额分别按原始值计算，显示时保留两位小数。</p>
-    </div>
-    <div class="source-list">${catalog
-      .map(
-        (f) => `<article class="panel source-card">
-      <div class="card-top"><h2>${f.name}</h2><small>${f.code}</small></div>
-      <p class="muted">${f.fullName}${window.FUND_DATA.period}报告</p>
-      <div class="source-links"><button class="link" data-report="${f.code}">查看前十大持仓${icon("next", 14)}</button><a class="link" href="${f.source}" target="_blank" rel="noopener">${f.sourcePage} ${icon("source", 15)}</a></div>
-    </article>`,
-      )
-      .join("")}</div>`;
-}
+
 function renderPage() {
   chartObserver.disconnect();
   const tab = activeTab();
@@ -334,23 +451,23 @@ function renderPage() {
       document.title = "基金透镜 · " + link.textContent;
     } else link.removeAttribute("aria-current");
   }
-  main.innerHTML = tab === "stress" ? stressPage() : tab === "sources" ? sourcesPage() : overviewPage();
+  main.innerHTML = {
+    overview: overviewPage,
+    stress: stressPage,
+    sources: sourcesPage,
+    library: libraryPage,
+    compare: comparisonPage,
+  }[tab]();
   if (tab === "overview") {
     tableRows();
     chartObserver.observe($(".flow-body"));
     drawFlows();
-  } else if (tab === "stress") updateShock(drop);
-}
-function updateShock(value) {
-  drop = Number(value);
-  $("#drop").value = drop;
-  $("#drop").style.setProperty("--amount", drop + "%");
-  $("#drop-value").textContent = drop + "%";
-  for (const b of $$("[data-drop]")) b.setAttribute("aria-pressed", Number(b.dataset.drop) === drop);
-  $("#stress-result").innerHTML = stressResult();
-  $(".stress-detail .table-scroll").innerHTML = detailTable(selectedStock(), true);
+  } else if (tab === "library") libraryResults();
+  else if (tab === "compare") comparisonRows();
+  else if (tab === "sources") sourceResults();
 }
 function showModal(title, body, actions = "") {
+  modal.scrollTop = 0;
   modal.innerHTML = `<header class="dialog-header"><h2 id="dialog-title">${title}</h2>${closeButton}</header>
     <div class="dialog-body">${body}</div>${actions ? `<footer>${actions}</footer>` : ""}`;
   if (!modal.open) modal.showModal();
@@ -360,59 +477,82 @@ function stockInfo(code) {
   if (!s) return;
   showModal(
     `${s.name} <small>${s.code}</small>`,
-    `<p class="intro">已知敞口 <b>${asYuan(s.value)}</b>，占组合 <b>${pct(s.share)}</b>。点击占比可核对基金季报。</p>
+    `<p class="intro">已知敞口 <b>${asYuan(s.value)}</b>，占组合 <b>${pct(s.share)}</b>。点击占比可核对基金报告。</p>
     <div class="table-scroll">${detailTable(s)}</div>
-    <p class="muted">本次仅统计各基金前十大股票，未披露部分未知。</p>`,
+    <p class="muted">${window.FUND_DATA.asOf} · ${scopeNote()}</p>
+    <div class="modal-links"><button class="link" data-past="${code}">跨期持仓</button><button class="link" data-reverse="${code}">全库反查</button></div>`,
     `<button class="btn primary" data-test="${code}">${icon("test", 16)}压力测试</button>`,
-  );
-}
-function reportInfo(code) {
-  const f = findFund(code);
-  showModal(
-    f.name,
-    `<p class="intro">${window.FUND_DATA.period} · ${f.sourcePage}</p>
-    <table class="mini-table"><thead><tr><th>股票名称</th><th>代码</th><th class="numeric">占基金资产净值</th></tr></thead>
-    <tbody>${f.holdings.map((h) => `<tr><td>${h.name}</td><td>${h.code}</td><td class="numeric">${pct(h.weight)}</td></tr>`).join("")}</tbody></table>`,
-    `<a class="btn primary" href="${f.source}" target="_blank" rel="noopener">打开季报原文${icon("source", 15)}</a>`,
   );
 }
 function editPortfolio(adding = false, focusCode = "") {
   draft = entries.map((e) => ({ ...e }));
-  if (adding) addToDraft();
+  if (adding && focusCode && !draft.some((e) => e.code === focusCode))
+    draft.push({ code: focusCode, amount: 10000 });
+  if (adding && !focusCode) pickFund(draft.length);
+  else showDraft(focusCode);
+}
+function showDraft(focusCode = "") {
   showModal(
     "编辑组合",
-    `<p class="intro">选择基金并输入持有金额，组合权重会自动更新。</p>
+    `<p class="intro">${window.FUND_DATA.asOf} · ${catalog.length} 只可选基金。点击基金名称可搜索和替换。</p>
     <div class="draft-labels"><span>基金</span><span>持有金额（元）</span></div>
-    <div id="draft"></div>
-    <div id="draft-summary"></div><div class="errors" role="alert"></div>`,
+    <div id="draft"></div><div id="draft-summary"></div><div class="errors" role="alert"></div>`,
     button("close", "取消", "", "light") + button("save", "应用组合", "check", "primary"),
   );
   draftRows();
-  const pos = focusCode ? draft.findIndex((e) => e.code === focusCode) : adding ? draft.length - 1 : 0;
-  $("#draft input[data-index='" + pos + "']").select();
+  const i = Math.max(
+    0,
+    draft.findIndex((e) => e.code === focusCode),
+  );
+  const input = $("#draft input[data-index='" + i + "']");
+  input.focus();
+  input.select();
 }
-function addToDraft() {
-  const spare = catalog.find((f) => !draft.some((e) => e.code === f.code));
-  if (spare) draft.push({ code: spare.code, amount: 10000 });
+let pickIndex;
+function pickFund(index) {
+  pickIndex = index;
+  showModal(
+    index === draft.length ? "添加基金" : "更换基金",
+    `<label class="search wide">${icon("search", 16)}<input type="search" id="pick-fund-q" placeholder="搜索 ${catalog.length} 只基金的名称或代码" aria-label="搜索可选基金"></label>
+    <div id="fund-picker"></div>`,
+    button("back-draft", "返回编辑", "", "light"),
+  );
+  const draw = (page = 1) => {
+    const rows = catalog.filter(
+      (f) =>
+        !draft.some((e, i) => i !== index && e.code === f.code) && includesFund(f, $("#pick-fund-q").value),
+    );
+    $("#fund-picker").innerHTML =
+      `<div class="subtable">${
+        pageSlice(rows, page)
+          .map(
+            (f) =>
+              `<button data-pick-fund="${f.code}" class="option-row">${f.name}<small>${f.code}</small><span>${icon("plus", 15)}</span></button>`,
+          )
+          .join("") || '<div class="empty">没有其他匹配的基金</div>'
+      }</div>` + pager("report", page, rows.length);
+    for (const b of $$("#fund-picker [data-page]")) b.onclick = () => draw(+b.dataset.n);
+  };
+  draw();
+  $("#pick-fund-q").oninput = () => draw();
+  $("#pick-fund-q").focus();
+}
+function chooseFund(code) {
+  draft[pickIndex] = { code, amount: draft[pickIndex]?.amount ?? 10000 };
+  showDraft(code);
 }
 function draftRows() {
   $("#draft").innerHTML =
     draft
       .map(
         (e, i) => `<div class="draft-row">
-    <select aria-label="基金 ${i + 1}" data-index="${i}">${catalog
-      .filter((f) => f.code === e.code || !draft.some((o) => o.code === f.code))
-      .map(
-        (f) =>
-          `<option value="${f.code}" ${e.code === f.code ? "selected" : ""}>${f.shortName} · ${f.code}</option>`,
-      )
-      .join("")}</select>
+    <button class="draft-fund" data-replace="${i}" aria-label="更换基金 ${findFund(e.code).name}"><span>${findFund(e.code).shortName}<small>${e.code}</small></span>${icon("down", 16)}</button>
     <input type="text" inputmode="decimal" aria-label="金额 ${i + 1}" maxlength="12" value="${escapeHTML(e.amount)}" data-index="${i}">
     <button data-delete="${i}" aria-label="移除${findFund(e.code).shortName}" class="iconbtn" ${draft.length === 1 ? "disabled" : ""}>${icon("trash", 17)}</button>
     </div>`,
       )
-      .join("") +
-    (draft.length < catalog.length ? button("draft-add", "添加基金", "plus", "ghost") : "");
+      .join("") + (draft.length < catalog.length ? button("draft-add", "添加基金", "plus", "ghost") : "");
+  for (const b of $$("#draft [data-replace]")) b.onclick = () => pickFund(+b.dataset.replace);
   refreshDraft();
 }
 function refreshDraft() {
@@ -424,14 +564,14 @@ function refreshDraft() {
   const after = valid ? analyze(draft.map((e) => ({ ...e, amount: Number(e.amount) }))) : null;
   $("#draft-summary").innerHTML = valid
     ? `<div><span>组合总额</span><strong>${asYuan(after.total)}</strong></div>
-    <div><span>共同重仓</span>${portfolio.overlap.length} 只 → ${after.overlap.length} 只</div>
+    <div><span>共同持有</span>${portfolio.overlap.length} 只 → ${after.overlap.length} 只</div>
     <div><span>最大单股占比</span>${portfolio.list[0].name} ${pct(portfolio.list[0].share)} → ${after.list[0].name} ${pct(after.list[0].share)}</div>`
     : "";
 }
 function importDialog() {
   showModal(
     "导入持仓",
-    `<p class="intro">使用 UTF-8 编码的 CSV 文件，表头为「基金代码,持有金额」。支持数据来源页中的 6 只基金，金额单位为元。</p>
+    `<p class="intro">使用 UTF-8 编码的 CSV 文件，表头为「基金代码,持有金额」。支持本期基金库中的 ${catalog.length} 只基金，金额单位为元。</p>
     <div class="file-box"><label for="csv-input">${icon("upload", 25)}<strong>选择 CSV 文件</strong></label>
     <input type="file" id="csv-input" accept=".csv,text/csv"></div>
     <button class="link" data-action="template">${icon("download", 16)}下载示例模板</button>
@@ -471,16 +611,16 @@ function templateDownload() {
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 }
 function exportReport() {
-  const s = selectedStock();
-  const shock = simulate(portfolio, s, drop);
+  const shock = simulateBasket(portfolio, currentShocks());
   $("#printout").innerHTML = `<h1>基金透镜 · 组合分析报告</h1>
-    <p>截至 ${window.FUND_DATA.asOf}　组合总额 ${asYuan(portfolio.total)}　披露覆盖率 ${pct(portfolio.coverage)}</p>
+    <p>截至 ${window.FUND_DATA.asOf} · ${scopeLabel(window.FUND_DATA)}　组合总额 ${asYuan(portfolio.total)}　股票明细覆盖率 ${pct(portfolio.coverage)}</p>
     <h2>基金配置与报告来源</h2>${portfolio.funds.map((f) => `<p><a href="${f.source}">${f.name} ${f.code}</a>　${asYuan(f.amount)}　${pct(f.share)}　${f.sourcePage}</p>`).join("")}
-    <h2>单股压力测试 · ${s.name}下跌 ${drop}%</h2>
+    <h2>行业集中度</h2><p>${portfolio.industries.map((s) => s.name + " " + pct(s.share)).join("　")}</p>
+    <h2>压力测试 · ${currentShocks().length} 只股票</h2>
     <p>组合估算损失 ${asYuan(shock.loss)}，跌幅 ${pct(shock.rate)}，冲击后金额 ${asYuan(shock.remaining)}。</p>
-    ${detailTable(s, true)}
-    <h2>已披露的股票敞口 · ${portfolio.list.length} 只，其中共同重仓 ${portfolio.overlap.length} 只</h2>
-    <p>仅统计季报前十大股票，未披露部分未知。假设其他资产价格不变，仅用于情景分析。</p>
+    ${stressDetails()}
+    <h2>股票敞口 · ${portfolio.list.length} 只，其中共同持有 ${portfolio.overlap.length} 只</h2>
+    <p>${scopeNote()} 假设其他资产价格不变，仅用于情景分析。</p>
     <table><thead><tr><th>股票</th><th>持有基金</th><th class="numeric">组合占比</th><th class="numeric">已知敞口</th></tr></thead>
     <tbody>${portfolio.list.map((t) => `<tr><td>${t.name} ${t.code}</td><td>${t.parts.map((p) => p.fund.shortName).join("、")}</td><td class="numeric">${pct(t.share)}</td><td class="numeric">${asYuan(t.value)}</td></tr>`).join("")}</tbody></table>`;
   window.print();
@@ -489,11 +629,15 @@ function exportReport() {
 const actions = {
   edit: () => editPortfolio(),
   add: () => editPortfolio(true),
-  "draft-add": () => {
-    addToDraft();
-    draftRows();
-    $$("#draft input").at(-1).select();
+  "draft-add": () => pickFund(draft.length),
+  "back-draft": () => showDraft(),
+  "add-shock": () => chooseShock(extraShocks.length + 1),
+  "same-drop": () => {
+    for (const e of extraShocks) e.drop = drop;
+    renderPage();
   },
+  "top-shocks": () => openStress(portfolio.list.slice(0, 3).map((s) => ({ code: s.code, drop }))),
+  sectors: () => sectorDetails(),
   save: () => savePortfolio(draft.map((e) => ({ code: e.code, amount: Number(e.amount) }))),
   close: () => (modal.open ? modal.close() : $("#chat").close()),
   reset: () =>
@@ -504,6 +648,7 @@ const actions = {
     ),
   "confirm-reset": () => {
     drop = 20;
+    extraShocks = [];
     shockCode = "300308";
     savePortfolio(sample());
   },
@@ -516,8 +661,16 @@ const actions = {
   template: templateDownload,
   "apply-import": () => savePortfolio(draft),
   export: exportReport,
+  positions: () => downloadPositions(portfolio.funds, true),
   assistant: () => openAssistant(),
-  explain: () => openAssistant(`${selectedStock().name}下跌${drop}%，哪只基金贡献的损失最大？`),
+  explain: () =>
+    openAssistant(
+      extraShocks.length >= 6
+        ? "请解读当前压力测试情景，哪只基金贡献的损失最大？"
+        : currentShocks()
+            .map(({ stock, drop }) => stock.code + "下跌" + drop + "%")
+            .join("，") + "，哪只基金贡献的损失最大？",
+    ),
 };
 document.addEventListener("click", (event) => {
   const hit = event.target.closest(
@@ -527,10 +680,7 @@ document.addEventListener("click", (event) => {
   const d = hit.dataset;
   if (d.action) actions[d.action]?.();
   else if (d.test) {
-    modal.close();
-    shockCode = d.test;
-    if (activeTab() === "stress") renderPage();
-    else location.hash = "stress";
+    openStress([{ code: d.test, drop }]);
   } else if (d.fund) editPortfolio(false, d.fund);
   else if (d.stock) stockInfo(d.stock);
   else if (d.report) reportInfo(d.report);
@@ -542,11 +692,13 @@ document.addEventListener("click", (event) => {
     for (const b of $$("[data-flow]")) b.setAttribute("aria-pressed", b.dataset.flow === chartKind);
     drawFlows();
   } else if (d.table) {
+    tablePage = 1;
     tableKind = d.table;
     for (const b of $$("[data-table]")) b.setAttribute("aria-pressed", b.dataset.table === tableKind);
     tableRows();
   } else if (d.sort) {
     sortDirection = sortBy === d.sort ? -sortDirection : -1;
+    tablePage = 1;
     sortBy = d.sort;
     tableRows();
   } else if (d.drop) updateShock(d.drop);
@@ -554,9 +706,10 @@ document.addEventListener("click", (event) => {
 document.addEventListener("input", (event) => {
   const el = event.target;
   if (el.id === "stock-search") {
+    tablePage = 1;
     query = el.value;
     tableRows();
-  } else if (el.id === "drop") updateShock(el.value);
+  } else if (el.dataset.shockRate !== undefined) updateShock(el.value, +el.dataset.shockRate);
   else if (el.matches("input[data-index]")) {
     draft[el.dataset.index].amount = el.value;
     refreshDraft();
@@ -564,19 +717,13 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("change", (event) => {
   const el = event.target;
-  if (el.id === "shock-stock") {
-    shockCode = el.value;
-    renderPage();
-  } else if (el.id === "csv-input") previewFile(el);
-  else if (el.matches("select[data-index]")) {
-    draft[el.dataset.index].code = el.value;
-    draftRows();
-  }
+  if (el.id === "csv-input") previewFile(el);
 });
 document.addEventListener("keydown", (event) => {
-  if (["Enter", " "].includes(event.key) && event.target.matches(".flow-target")) {
+  if (["Enter", " "].includes(event.key) && event.target.matches(".flow-target,.flow-source")) {
     event.preventDefault();
-    stockInfo(event.target.dataset.stock);
+    if (event.target.dataset.report) reportInfo(event.target.dataset.report);
+    else stockInfo(event.target.dataset.stock);
   }
 });
 const tip = $("#chart-tip");
