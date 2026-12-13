@@ -1,0 +1,110 @@
+name: FundLens disclosures and Pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 20:17 China time
+    - cron: '17 12 * * *'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Also republish the current website if data is unchanged
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: fund-lens-main
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.collect.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --only-binary=:all: pypdfium2==5.13.0
+      - name: Check announcements and validate new PDF reports
+        id: collect
+        run: |
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags+=(--verify); fi
+          python -B fund_update.py collect "$RUNNER_TEMP/reports.json" "${flags[@]}"
+      - uses: actions/upload-artifact@v7
+        if: steps.collect.outputs.ready == 'true'
+        with:
+          name: reports
+          path: ${{ runner.temp }}/reports.json
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: check
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+      (needs.check.result == 'success' && (needs.check.outputs.ready == 'true' || inputs.rebuild)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.site.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/download-artifact@v8
+        if: needs.check.outputs.ready == 'true'
+        with:
+          name: reports
+          path: ${{ runner.temp }}/intake
+      - name: Recheck data and save progress
+        id: merge
+        if: needs.check.outputs.ready == 'true'
+        run: |
+          python3 -B fund_update.py merge "$RUNNER_TEMP/intake/reports.json"
+          git add -- data.js index.html _sync.json
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Record verified E Fund disclosures and scan progress'
+            git push origin HEAD:main
+          fi
+      - name: Stage only public website assets
+        id: site
+        if: github.event_name == 'push' || steps.merge.outputs.publish == 'true' || inputs.rebuild
+        run: |
+          mkdir _site
+          cp index.html ui.css data.js config.js csv.js analytics.js archive.js app.js assistant.js _site/
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.site.outputs.publish == 'true'
+        with:
+          path: _site
+
+  deploy:
+    needs: package
+    if: always() && !cancelled() && needs.package.result == 'success' && needs.package.outputs.publish == 'true'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Publish FundLens
+        id: deployment
+        uses: actions/deploy-pages@v4
