@@ -650,7 +650,12 @@ const actions = {
     drop = 20;
     extraShocks = [];
     shockCode = "300308";
-    savePortfolio(sample());
+    const example = sample();
+    if (!allPresent(window.FUND_DATA, example)) {
+      useSnapshot(snapshots.find((s) => s.full && allPresent(s, example)) || snapshots.find((s) => allPresent(s, example)));
+      try { localStorage.setItem(dateKey, snapshotId(window.FUND_DATA)); } catch {}
+    }
+    savePortfolio(example);
   },
   clear: () => {
     query = "";

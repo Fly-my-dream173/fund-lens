@@ -1,7 +1,15 @@
 "use strict";
 // Period selection, the searchable report library, and portfolio comparisons.
 const reportLabel = (s) =>
-  s.asOf.slice(0, 4) + ({ "09": " 三季报", "06": " 中报", 12: " 年报" }[s.asOf.slice(5, 7)] || " 报告");
+  s.asOf.slice(0, 4) + " " + ({q1:"一季报", q2:"二季报", q3:"三季报", q4:"四季报", mid:"中报", annual:"年报"}[reportKind(s)] || "报告");
+function reportTitle(s) {
+  const k = reportKind(s);
+  return s.asOf.slice(0, 4) + "年" + ({mid:"中期", annual:"年度"}[k] || "第" + k[1] + "季度") + "报告";
+}
+function publishedOn(f) {
+  const day = f.source.match(/\/bulletin\/(\d{4})(\d{2})(\d{2})\//);
+  return f.published || (day ? day.slice(1).join("-") : "");
+}
 const scopeLabel = (s) => (s.full ? "全部股票" : "前十名");
 const sourceLink = (f) =>
   `<a class="link" target="_blank" rel="noopener" href="${f.source}">${f.sourcePage} ${icon("source", 14)}</a>`;
@@ -38,7 +46,7 @@ const pageSlice = (arr, page) => arr.slice((page - 1) * pageSize, page * pageSiz
 function pageTitle(title, extra = "") {
   return `<div class="page-title archive-title"><h1>${title}</h1>
     <label class="period-box">${icon("time", 16)}<select id="period" aria-label="选择报告期">
-      ${snapshots.map((s) => `<option value="${s.asOf}" ${window.FUND_DATA === s ? "selected" : ""}>${s.asOf} · ${reportLabel(s).slice(5)} · ${scopeLabel(s)}</option>`).join("")}
+      ${snapshots.map((s) => `<option value="${snapshotId(s)}" ${window.FUND_DATA === s ? "selected" : ""}>${s.asOf} · ${reportLabel(s).slice(5)} · ${scopeLabel(s)}${s === snapshots[0] ? "（最新）" : ""}</option>`).join("")}
     </select></label>${extra}</div>`;
 }
 function switchPeriod(date) {
@@ -46,7 +54,7 @@ function switchPeriod(date) {
   if (!s || s === window.FUND_DATA) return;
   const missing = entries.filter((e) => !fundAt(s, e.code));
   if (missing.length) {
-    $("#period").value = window.FUND_DATA.asOf;
+    $("#period").value = snapshotId(window.FUND_DATA);
     showModal(
       "本期组合数据不全",
       `<p>${s.asOf} 尚未收录 ${missing.map((e) => findFund(e.code).shortName).join("、")} 的报告，已保留原组合和报告期。可在「跨期对比」单独选择其他基金查看。</p>`,
@@ -191,9 +199,12 @@ function reverseSearch(code) {
 function sourcesPage() {
   return (
     pageTitle("数据来源", `<span class="sub-count">易方达基金 · ${catalog.length} 份报告</span>`) +
-    `<section class="panel notes"><h2>如何读这份数据</h2>
+    `<section class="panel notes"><h2>最新收录 · ${reportLabel(snapshots[0])}</h2>
+    <p>持仓截至 ${snapshots[0].asOf}，已收录 ${snapshots[0].funds.length} 份。本网站每天检查易方达定期报告，通过校验后按期收录。下拉菜单可切换报告期，首次打开优先展示组合有完整股票明细的最近一期。
+    <a class="link" target="_blank" rel="noopener" href="https://github.com/Fly-my-dream173/fund-lens/actions/workflows/refresh.yml">查看更新记录 ${icon("source", 14)}</a></p>
+    <h2>如何读这份数据</h2>
     <p>本库收录易方达部分基金的定期报告，按报告期独立计算。股票敞口等于各笔基金金额乘以股票占该基金净值的比例后求和。按股票代码去重，至少两只基金同时列出的股票记为共同持有。</p>
-    <p>三季报按前十名的披露占比统计，同一公司 A 股和港股可能并列，分别按证券代码计算，未进入前十不等于没有持仓。中报和年报按期末全部股票明细统计，权重用股票公允价值除以基金资产净值计算，保留极小持仓。当前组合股票明细覆盖 ${pct(portfolio.coverage)}。股票市值占净值比可能受基金负债影响。</p>
+    <p>季报按前十名的披露占比统计，同一公司 A 股和港股可能并列，分别按证券代码计算，未进入前十不等于没有持仓。中报和年报按期末全部股票明细统计，权重用股票公允价值除以基金资产净值计算，保留极小持仓。当前组合股票明细覆盖 ${pct(portfolio.coverage)}。股票市值占净值比可能受基金负债影响。</p>
     <p>行业占比取自同一期报告的行业分类表，港股按原报告分类单列，按组合金额加权，统计范围可大于季报前十股。压力测试只计算可查到的股票，假设其余资产价格不变。所有结果均为历史快照模拟，不代表实时持仓或收益预测。</p></section>
     <div class="card-top source-heading"><h2>报告原文</h2><label class="search">${icon("search", 17)}<input type="search" id="source-q" placeholder="搜索基金名称或代码" aria-label="查找基金报告" value="${escapeHTML(sourceQuery)}"></label></div>
     <div id="source-results"></div>`
@@ -205,7 +216,7 @@ function sourceResults() {
     .map(
       (f) => `<article class="panel source-card">
       <div class="card-top"><h2>${f.name}</h2><small>${f.code}</small></div>
-      <p class="muted">${f.fullName}${reportLabel(window.FUND_DATA).replace(" 三季报", "年第3季度报告").replace(" 中报", "年中期报告").replace(" 年报", "年年度报告")}</p>
+      <p class="muted">${f.fullName}${reportTitle(window.FUND_DATA)}<br>公告日期 · ${publishedOn(f)}</p>
       <div class="source-links"><button class="link" data-report="${f.code}">查看 ${f.holdings.length} 只股票${icon("next", 14)}</button>${sourceLink(f)}</div>
     </article>`,
     )
@@ -263,7 +274,8 @@ const cmpPairs = () =>
   snapshots
     .toReversed()
     .flatMap((s, i, asc) =>
-      asc.slice(i + 1).map((next) => ({ key: s.asOf + "_" + next.asOf, earlier: s, later: next })),
+      asc.slice(i + 1).filter((next) => next.asOf !== s.asOf)
+        .map((next) => ({ key: snapshotId(s) + "_" + snapshotId(next), earlier: s, later: next })),
     );
 function comparisonPage() {
   const pairs = cmpPairs();
@@ -271,8 +283,9 @@ function comparisonPage() {
   if (comparisonCode && !findFund(comparisonCode)) comparisonCode = "";
   const pair =
     pairs.find((p) => p.key === compareRange) ||
-    pairs.find((p) => p.earlier.full && p.later.full) ||
-    pairs[0];
+    pairs.findLast((p) => p.earlier.full && p.later.full &&
+      [p.earlier, p.later].every((s) => allPresent(s, comparisonCode ? [{code:comparisonCode}] : entries))) ||
+    pairs.at(-1);
   const { earlier, later } = pair;
   compareRange = pair.key;
   const allocation = comparisonCode ? [{ code: comparisonCode, amount: 10000 }] : entries;

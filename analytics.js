@@ -1,8 +1,13 @@
 "use strict";
 const snapshots = Object.values(window.FUND_SNAPSHOTS || { current: window.FUND_DATA }).sort((a, b) =>
-  b.asOf.localeCompare(a.asOf),
+  b.asOf.localeCompare(a.asOf) || Number(b.full) - Number(a.full),
 );
-const snapshotFor = (date) => snapshots.find((s) => s.asOf === date);
+// A full report and a quarterly report can have the same period end.
+const reportKind = (s) => s.kind || (s.full
+  ? (s.asOf.endsWith("06-30") ? "mid" : "annual")
+  : "q" + Number(s.asOf.slice(5, 7)) / 3);
+const snapshotId = (s) => s.kind ? s.asOf + "-" + s.kind : s.asOf;
+const snapshotFor = (id) => snapshots.find((s) => snapshotId(s) === id);
 const fundAt = (s, code) => s.funds.find((f) => f.code === code);
 const allPresent = (s, allocation) => allocation.every((e) => fundAt(s, e.code));
 const storageName = "fund-lens:portfolio:v1";
@@ -36,7 +41,7 @@ function readPortfolio() {
     /* Browser storage is optional. */
   }
   const matches = snapshots.filter((s) => allPresent(s, allocation));
-  useSnapshot(matches.find((s) => s.asOf === savedDate) || matches.find((s) => s.full) || matches[0]);
+  useSnapshot(matches.find((s) => snapshotId(s) === savedDate) || matches.find((s) => s.full) || matches[0]);
   return allocation;
 }
 function analyze(entries, snapshot = window.FUND_DATA) {

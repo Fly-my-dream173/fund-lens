@@ -136,7 +136,7 @@ function renderAssistant() {
   }
   addBubble(
     "assistant",
-    `${window.FUND_DATA.period} · ${window.FUND_DATA.full ? "完整股票表" : "前十大股票"}。可查全库，例如“哪些基金持有${s.name}（${s.code}）？”也可以比较三期持仓，或同时模拟多只股票下跌。`,
+    `${window.FUND_DATA.period} · ${window.FUND_DATA.full ? "完整股票表" : "前十大股票"}。可查全库，例如“哪些基金持有${s.name}（${s.code}）？”也可以比较近三期持仓，或同时模拟多只股票下跌。`,
   );
   for (const m of historyItems) {
     const bubble = addBubble(m.role, m.content);
@@ -235,21 +235,72 @@ function mentionedStocks(text, reports, funds, reverse) {
 }
 
 function requestedReports(question) {
-  const matched = snapshots.filter((report, i) => {
-    const date = report.asOf;
-    if (question.includes(date) || question.includes(report.period)) return true;
-    if (i === 0 && /最新|三季报|第三季度|三季度|9月|Q3/i.test(question)) return true;
-    if (date.endsWith("-06-30")) return /中报|半年报|中期|半年末|二季度|6月|Q2/i.test(question);
-    if (date.endsWith("-12-31"))
-      return /(?<!半)年报|去年底|年末|年底|12月|(?<!\d)2025(?!\d)|Q4/i.test(question);
-    return false;
-  });
-  if (
-    !matched.length &&
-    /三期|历次|历年|历史|持仓变化|仓位变化|变动|趋势|各期|全持仓|完整持仓|完整股票|全部持仓/.test(question)
-  )
-    return snapshots;
-  return matched.length ? matched : [window.FUND_DATA];
+  const yearNow = new Date().getFullYear();
+  const text = question
+    .normalize("NFKC")
+    .replace(/去年/g, " " + (yearNow - 1) + "年")
+    .replace(/今年/g, " " + yearNow + "年");
+  const recent = /[三3]期/.test(text);
+  const latest = /最新|最近一期|最近的报告/.test(text);
+  const history = /历次|历年|历史|各期|所有报告|全部报告/.test(text);
+  const matched = new Set();
+  const missing = [];
+  const select = (label, test, many = false) => {
+    const found = snapshots.filter(test);
+    if (!found.length) missing.push(label);
+    for (const report of many ? found : found.slice(0, 1)) matched.add(report);
+  };
+
+  // A year applies to subsequent report names until another year is named.
+  // A bare date prefers the full table. An explicit quarter never uses that table.
+  const tokens =
+    /(?<!\d)(20\d{2})(?=年|[-./]|Q|第?[一二三四1-4]季|中报|半年报|\s|$)(?:[-./年](\d{1,2})[-./月](\d{1,2})日?)?|(?<!\d)(1[012]|0?[1-9])月|年末|年底|半年末|Q[1-4]|第?(?:[一二三四]|(?<!\d{5})[1-4])季[度报]?|季报|季度报告|中报|中期|半年度|半年报|年度|年报/gi;
+  let year = "",
+    monthDay = "",
+    pendingLabel = "";
+  const inPeriod = (r) => r.asOf.startsWith(year) && r.asOf.slice(5).startsWith(monthDay);
+  const withYear = (token) => (year ? year + (token.startsWith("年") ? "" : "年") + token : token);
+  const finishDate = () => {
+    if (pendingLabel) select(pendingLabel, inPeriod, (!monthDay && !latest) || history);
+    monthDay = pendingLabel = "";
+  };
+  for (const [token, y, m, d, month] of text.matchAll(tokens)) {
+    if (y) {
+      finishDate();
+      year = y;
+      monthDay = m ? m.padStart(2, "0") + "-" + d.padStart(2, "0") : "";
+      pendingLabel = token;
+    } else if (month || /末|底/.test(token)) {
+      if (monthDay) finishDate();
+      monthDay = month ? month.padStart(2, "0") : token === "半年末" ? "06" : "12";
+      pendingLabel = withYear(token);
+    } else {
+      const quarter = token.match(/[一二三四1-4]/)?.[0];
+      let kind;
+      if (quarter) kind = "q" + (Number(quarter) || "一二三四".indexOf(quarter) + 1);
+      else if (/季/.test(token)) kind = "q";
+      else kind = /中|半/.test(token) ? "mid" : "annual";
+      select(withYear(token), (r) => inPeriod(r) && reportKind(r).startsWith(kind), history || recent);
+      monthDay = pendingLabel = "";
+    }
+  }
+  finishDate();
+  if (missing.length) return { missing: missing.join("、") };
+  let reports = snapshots.filter((r) => matched.has(r));
+  if (!reports.length) {
+    const full = /全持仓|完整持仓|完整股票|全部持仓/.test(text) && !/区别|差别|前十/.test(text);
+    if (full) reports = snapshots.filter((r) => r.full);
+    else if (latest || history || recent || /持仓变化|仓位变化|变动|趋势/.test(text)) reports = snapshots;
+    else return { reports: [window.FUND_DATA], explicit: false };
+    if (!reports.length) return { missing: "完整股票表" };
+  }
+  if (recent) reports = reports.slice(0, 3);
+  else if (latest && !matched.size) reports = reports.slice(0, 1);
+  return { reports, explicit: true };
+}
+
+function chatReportTitle(report) {
+  return report.asOf + " · " + reportLabel(report).slice(5);
 }
 
 function disclosure(report) {
@@ -275,7 +326,10 @@ function requestedFunds(question) {
         codes.size
       )
         continue;
-      if (!/基金(代码)?$/.test(before) && !/^(基金|持有|中报|年报|季报|三季报|持仓|的持仓)/.test(after)) {
+      if (
+        !/基金(代码)?$/.test(before) &&
+        !/^(基金|持有|中报|中期|半年报|年报|季报|第?[一二三四1-4]季|Q[1-4]|持仓|的持仓)/i.test(after)
+      ) {
         return { ambiguous: code };
       }
     }
@@ -290,10 +344,10 @@ function lookupFundReports(fundCodes, stockCodes, reports, question) {
     for (const code of fundCodes) {
       const fund = fundAt(report, code);
       if (!fund) {
-        rows.push(report.asOf + " · 本库缺少该期 " + code + " 的报告。");
+        rows.push(chatReportTitle(report) + " · 本库未收录该期 " + code + " 的报告，持仓未知。");
         continue;
       }
-      const title = report.asOf + " · " + fund.shortName + "（" + code + "）";
+      const title = chatReportTitle(report) + " · " + fund.shortName + "（" + code + "）";
       if (!stockCodes.length && /行业|板块/.test(question)) {
         const sectors = (fund.industries || []).toSorted((a, b) => b.weight - a.weight);
         rows.push(
@@ -353,7 +407,8 @@ function lookupReports(codes, reports) {
     for (const code of codes) {
       const stock = reverseIndex(report).get(code);
       const rows = stock?.parts || [];
-      const title = report.asOf + " · " + disclosure(report) + " · " + (stock?.name || "") + " " + code;
+      const title =
+        chatReportTitle(report) + " · " + disclosure(report) + " · " + (stock?.name || "") + " " + code;
       if (!rows.length) {
         results.push(title + (report.full ? "，基金库未列出。" : "，未上榜，实际持仓未知。"));
         continue;
@@ -375,27 +430,19 @@ function lookupReports(codes, reports) {
     }
   }
   return (
-    "全库反查 · 各股占对应基金净值的比例\n\n" +
+    "全库反查 · 各股占对应基金净值的比例。仅统计各期已收录的基金，未收录的基金持仓未知。\n\n" +
     results.join("\n\n") +
     (reports.length > 1 ? "\n\n各期披露范围不同。历史仓位仅对应当时的报告日，不能沿用到最新一期。" : "")
   );
 }
 
-function coverageSummary() {
-  const current = window.FUND_DATA;
-  const scope = current.full
-    ? "完整股票表列出当期股票投资。其余部分可能含债券、现金等，具体构成需看资产配置表。"
-    : "季度报告仅列前十大股票，未上榜的股票也可能持有。其余部分可能包括其他股票和非股票资产。";
+function coverageSummary(reports) {
   return (
-    current.asOf +
-    " 的" +
-    disclosure(current) +
-    "覆盖组合 " +
-    pct(portfolio.coverage) +
-    "。" +
-    scope +
-    "\n\n本库各期披露范围\n" +
-    snapshots.map((r) => r.asOf + " · " + disclosure(r)).join("\n") +
+    reportPortfolios(
+      reports,
+      (view, report) => disclosure(report) + "覆盖组合 " + pct(view.coverage) + "。",
+    ) +
+    "\n\n季度报告仅列前十大股票，未上榜的股票也可能持有。中报、年报列出完整股票表，其余部分可能含债券、现金等。" +
     "\n历史完整持仓不能补作最新持仓。"
   );
 }
@@ -403,8 +450,9 @@ function coverageSummary() {
 function reportPortfolios(reports, describe) {
   return reports
     .map((report) => {
-      const date = report.asOf + " · ";
-      if (!allPresent(report, portfolio.funds)) return date + "本期缺少部分所选基金，无法完整比较。";
+      const date = chatReportTitle(report) + " · ";
+      if (!allPresent(report, portfolio.funds))
+        return date + "本期未收录部分所选基金的报告，无法完整比较。";
       const view = report === window.FUND_DATA ? portfolio : analyze(portfolio.funds, report);
       return date + describe(view, report);
     })
@@ -534,7 +582,7 @@ function shockSummary(shocks) {
       )
       .join("\n") +
     "\n\n仅计入 " +
-    window.FUND_DATA.asOf +
+    chatReportTitle(window.FUND_DATA) +
     " " +
     disclosure(window.FUND_DATA) +
     "披露的敞口。"
@@ -542,15 +590,19 @@ function shockSummary(shocks) {
 }
 
 function questionScenario(q) {
-  const reports = requestedReports(q);
-  const historical = reports.length > 1 || reports[0].asOf !== window.FUND_DATA.asOf;
+  const { reports, missing, explicit: periodSpecified } = requestedReports(q);
+  if (missing) return { hits: [], summary: "本库尚未收录「" + missing + "」，无法查询对应持仓。" };
+  const historical = reports.length > 1 || reports[0] !== window.FUND_DATA;
   const reverse =
     /全库|反查|基金库|哪[些几只家个].{0,4}基金.*(持有|持仓|持股|买了|有)|哪[些几只家个].{0,3}持有|被哪些基金|哪些基金有/.test(
       q,
     );
   const funds = requestedFunds(q);
   if (funds.ambiguous)
-    return { hits: [], summary: funds.ambiguous + " 同时是库中的基金代码和股票代码。请注明“基金”或“股票”。" };
+    return {
+      hits: [],
+      summary: funds.ambiguous + " 同时是库中的基金代码和股票代码。请注明“基金”或“股票”。",
+    };
   const codes = mentionedStocks(q, reports, funds.codes, reverse).filter(
     (code) => !funds.codes.includes(code),
   );
@@ -563,13 +615,16 @@ function questionScenario(q) {
   const fallback = activeTab() === "stress" ? selectedStock() : previousStock;
   const stock = hits[0] || (!codes.length && followUp ? fallback : null);
   const rate = rates[0] ?? (!hits.length && previousStock === stock ? lastDrop : null) ?? drop;
-  const scenario = { stock, hits, rate, explicitRate: rates.length > 0 };
+  const scenario = { stock, hits, rate, explicitRate: rates.length > 0, periodSpecified };
   const asksShock = rates.length || /下跌|跌幅|跌了|损失|压力测试|冲击/.test(q);
   const unknownCode = (q.normalize("NFKC").match(/(?<!\d)\d{5,6}(?![\d元块])/g) || []).find(
     (code) => !codes.includes(code) && !funds.codes.includes(code),
   );
   if (unknownCode)
-    return { ...scenario, summary: unknownCode + " 未出现在库内股票清单中，请核对代码。未披露的敞口未知。" };
+    return {
+      ...scenario,
+      summary: unknownCode + " 未出现在库内股票清单中，请核对代码。未披露的敞口未知。",
+    };
   if (codes.length > 6) return { ...scenario, summary: "请一次指定不超过 6 只股票。" };
   if (codes.length > 1) {
     const names = codes.map((code) => snapshots.map((r) => reverseIndex(r).get(code)).find(Boolean)?.name);
@@ -587,18 +642,21 @@ function questionScenario(q) {
   if (funds.codes.length) {
     return { ...scenario, summary: lookupFundReports(funds.codes, codes, reports, q) };
   }
-  if (!codes.length && (/行业|板块/.test(q) || portfolio.industries.some((item) => q.includes(item.name)))) {
+  if (
+    !codes.length &&
+    (/行业|板块/.test(q) || portfolio.industries.some((item) => q.includes(item.name)))
+  ) {
     return { ...scenario, summary: reportPortfolios(reports, (view) => industrySummary(q, view)) };
   }
   if (!codes.length && /长尾|非前十|前十以外|前十之外/.test(q)) {
     return { ...scenario, summary: reportPortfolios(reports, tailSummary) };
   }
   if (!codes.length && /覆盖|未披露|未知|不在前十|没披露|完整持仓|披露范围|区别|差别/.test(q)) {
-    return { ...scenario, summary: coverageSummary() };
+    return { ...scenario, summary: coverageSummary(periodSpecified ? reports : snapshots) };
   }
   if (codes.length && (reverse || historical || hits.length < codes.length)) {
     let dates = reports;
-    if (hits.length < codes.length && !historical && !reverse) dates = snapshots;
+    if (hits.length < codes.length && !periodSpecified && !reverse) dates = snapshots;
     const note =
       asksShock && (historical || hits.length < codes.length)
         ? "请先在页面选择对应报告期和持有该股的基金，再运行压力测试。\n\n"
@@ -607,14 +665,15 @@ function questionScenario(q) {
       codes.length === 1 && dates.includes(window.FUND_DATA) && reverseIndex(window.FUND_DATA).has(codes[0])
         ? codes[0]
         : null;
-    if (historical && !reverse) return { ...scenario, summary: note + stockHistorySummary(codes, dates) };
+    if (periodSpecified && !reverse)
+      return { ...scenario, summary: note + stockHistorySummary(codes, dates) };
     return { ...scenario, summary: note + lookupReports(codes, dates), reverseCode };
   }
-  if (!codes.length && historical && /共同|重叠|重合/.test(q)) {
+  if (!codes.length && historical && /共同|重叠|重合|重仓股有哪些/.test(q)) {
     return { ...scenario, summary: reportPortfolios(reports, sharedSummary) };
   }
   if (!codes.length && historical) {
-    return { ...scenario, summary: coverageSummary() + "\n如需查各期持仓，请指定股票名称或代码。" };
+    return { ...scenario, summary: coverageSummary(reports) + "\n如需查各期持仓，请指定股票名称或代码。" };
   }
   if (/上涨|上升|涨幅|涨了|涨到|涨\s*\d|卖出|买入|加仓|减仓|调仓|预测|推荐/.test(q)) {
     return {
@@ -661,7 +720,10 @@ function questionScenario(q) {
   if (hits.length > 1 || (stock && rates.length)) {
     return {
       ...scenario,
-      shocks: (hits.length ? hits : [stock]).map((item, i) => ({ stock: item, drop: rates[i] ?? rates[0] })),
+      shocks: (hits.length ? hits : [stock]).map((item, i) => ({
+        stock: item,
+        drop: rates[i] ?? rates[0],
+      })),
     };
   }
   return scenario;
@@ -697,6 +759,7 @@ function localReply(q, scenario) {
     );
   }
   if (!stock) {
+    if (scenario.periodSpecified) return coverageSummary([window.FUND_DATA]);
     return (
       "请告诉我股票名称或代码，例如“" +
       portfolio.list[0].name +
@@ -716,6 +779,9 @@ function localReply(q, scenario) {
   }
   lastDrop = null;
   return (
+    (scenario.periodSpecified
+      ? chatReportTitle(window.FUND_DATA) + " · " + disclosure(window.FUND_DATA) + "\n"
+      : "") +
     stock.name +
     "（" +
     stock.code +
@@ -738,7 +804,11 @@ function modelContext(scenario) {
   const relevant = selected.length ? selected : portfolio.list.slice(0, 5);
   const context = {
     报告期: window.FUND_DATA.asOf,
-    披露口径: disclosure(window.FUND_DATA) + "；只摘录与问题相关的项目。金额单位元，权重单位%。",
+    披露口径:
+      reportLabel(window.FUND_DATA) +
+      " · " +
+      disclosure(window.FUND_DATA) +
+      "；只摘录与问题相关的项目。金额单位元，权重单位%。",
     总金额: portfolio.total,
     披露覆盖: pct(portfolio.coverage),
     股票数: portfolio.list.length,
@@ -856,7 +926,11 @@ async function submitQuestion(localScenario) {
         offerLocalReply(result.error || "未取得回答。", question, scenario);
         return;
       }
-      if (result.tool) {
+      if (result.tool && scenario.summary) {
+        // The tool can only see the active portfolio, never a different filing.
+        answer = scenario.summary;
+        action = scenarioLink(scenario);
+      } else if (result.tool) {
         const { text, ...navigation } = runTool(result);
         answer = text;
         action = navigation;
